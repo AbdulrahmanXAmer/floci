@@ -2,7 +2,9 @@ package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudfront.CloudFrontService;
 import io.floci.core.storage.InMemoryStorage;
+import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.databind.JsonNode;
@@ -19,6 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * The size S3 limits a bucket policy to, and its answer to one past it, as the S3 user guide and AWS's evaluation
@@ -170,6 +174,43 @@ class S3PolicyRefusalsTest {
         assertEquals("Invalid principal in policy", group.getMessage());
         assertEquals(Map.of("Detail", "\"AWS\" : \"arn:aws:iam::111122223333:group/readers\""),
                 group.getExtendedData());
+    }
+
+    /**
+     * S3 resolves a CloudFront origin access identity a bucket policy names against CloudFront, refusing one it does
+     * not hold and keeping the policy before ("S3 resolves an origin-access-identity principal against CloudFront: an
+     * unknown one is MalformedPolicy", as a check of AWS's evaluation suite asserts); without CloudFront none is held.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void aBucketPolicyNamingAnOriginAccessIdentityCloudFrontDoesNotHoldIsRefused() {
+        S3Service s3Service = new S3Service(new InMemoryStorage<>(), new InMemoryStorage<>(), tempDir.resolve("s3"),
+                false);
+        s3Service.createBucket(BUCKET, "us-east-1");
+        String statement = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",\
+                "Principal":{"AWS":"arn:aws:iam::cloudfront:user/CloudFront Origin Access Identity %s"},\
+                "Action":"s3:GetObject","Resource":"arn:aws:s3:::%s/*"}]}""";
+        AwsException withoutCloudFront = assertThrows(AwsException.class,
+                () -> s3Service.putBucketPolicy(BUCKET, statement.formatted("E2EXAMPLE", BUCKET)));
+        CloudFrontService cloudFront = mock(CloudFrontService.class);
+        when(cloudFront.holdsCloudFrontOriginAccessIdentity("E2EXAMPLE")).thenReturn(true);
+        Instance<CloudFrontService> cloudFrontInstance = mock(Instance.class);
+        when(cloudFrontInstance.isResolvable()).thenReturn(true);
+        when(cloudFrontInstance.get()).thenReturn(cloudFront);
+        s3Service.cloudFrontServiceInstance = cloudFrontInstance;
+
+        s3Service.putBucketPolicy(BUCKET, statement.formatted("E2EXAMPLE", BUCKET));
+        AwsException unknown = assertThrows(AwsException.class,
+                () -> s3Service.putBucketPolicy(BUCKET, statement.formatted("EUNKNOWN", BUCKET)));
+
+        assertEquals("Invalid principal in policy", withoutCloudFront.getMessage());
+        assertEquals("MalformedPolicy", unknown.getErrorCode());
+        assertEquals("Invalid principal in policy", unknown.getMessage());
+        assertEquals(Map.of("Detail",
+                "\"AWS\" : \"arn:aws:iam::cloudfront:user/CloudFront Origin Access Identity EUNKNOWN\""),
+                unknown.getExtendedData());
+        assertEquals(statement.formatted("E2EXAMPLE", BUCKET), s3Service.getBucketPolicy(BUCKET));
     }
 
     @Test

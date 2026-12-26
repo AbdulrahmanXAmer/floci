@@ -40,6 +40,7 @@ import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.WriteProfile;
+import io.floci.aws.services.cloudfront.CloudFrontService;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.iam.AccessDeniedMessages;
 import io.floci.aws.services.iam.IamAuthorizedActions;
@@ -51,6 +52,7 @@ import io.floci.aws.services.iam.IamService.CallerArns;
 import io.floci.aws.services.iam.PublicAccessTrustedKeys.BlockPublicAccessSetting;
 import io.floci.aws.services.iam.RequestPrincipal;
 import io.floci.aws.services.iam.ResourcePolicyScope;
+import io.floci.aws.services.iam.StoredPolicyForm;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.LambdaFunction;
@@ -475,6 +477,9 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
 
     @Inject
     Instance<RequestContext> requestContextInstance;
+
+    @Inject
+    Instance<CloudFrontService> cloudFrontServiceInstance;
 
     @Inject
     public S3Service(StorageFactory storageFactory, EmulatorConfig config,
@@ -1852,8 +1857,8 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         authorizeCloudFrontGetObject(
                 bucketName,
                 key,
-                RequestPrincipal.iam(regionResolver.buildGlobalArn("iam", "cloudfront",
-                        "user/CloudFront Origin Access Identity " + originAccessIdentityId)),
+                RequestPrincipal.iam(StoredPolicyForm.originAccessIdentityPrincipal(regionResolver.getPartition(),
+                        originAccessIdentityId)),
                 null,
                 canonicalUserId);
     }
@@ -7734,7 +7739,16 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     }
 
     /** Whether IAM holds the role or user {@code arn} names, under the path it names; none without IAM. */
+    /**
+     * Whether the principal a bucket policy names by {@code arn} exists: a CloudFront origin access identity
+     * CloudFront holds, or one IAM holds under that exact ARN.
+     */
     boolean holdsPrincipal(String arn) {
+        Optional<String> originAccessIdentity = StoredPolicyForm.originAccessIdentity(arn);
+        if (originAccessIdentity.isPresent()) {
+            return cloudFrontServiceInstance != null && cloudFrontServiceInstance.isResolvable()
+                    && cloudFrontServiceInstance.get().holdsCloudFrontOriginAccessIdentity(originAccessIdentity.get());
+        }
         return iamService != null && iamService.matchHeldPrincipalArn(arn) == IamService.PrincipalArnMatch.EXACT;
     }
 
